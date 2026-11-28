@@ -2,6 +2,12 @@ package inventory
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/maximtsepaev/flashsale/internal/pb/inventory"
 	"github.com/maximtsepaev/flashsale/internal/store"
@@ -18,18 +24,35 @@ func NewServer(inventoryStore *store.InventoryStore) *Server {
 
 // GetStock возвращает текущее количество товара из базы данных
 func (s *Server) GetStock(ctx context.Context, req *pb.GetStockRequest) (*pb.GetStockResponse, error) {
-	quantity, err := s.inventoryStore.GetStock(ctx, req.ProductId)
-	if err != nil {
-		return nil, err
+	if req.GetProductId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "Invalid product ID")
 	}
+
+	quantity, err := s.inventoryStore.GetStock(ctx, req.GetProductId())
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, status.Error(codes.NotFound, "Product not found")
+	}
+	if err != nil {
+		slog.Error("Failed to get stock", "product_id", req.GetProductId(), "error", err)
+		return nil, status.Error(codes.Internal, "Failed to get stock")
+	}
+
 	return &pb.GetStockResponse{Quantity: quantity}, nil
 }
 
 // ReserveProduct атомарно уменьшает остаток товара в базе данных
 func (s *Server) ReserveProduct(ctx context.Context, req *pb.ReserveRequest) (*pb.ReserveResponse, error) {
-	success, err := s.inventoryStore.Reserve(ctx, req.ProductId, req.Quantity)
+	if req.GetProductId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "Invalid product ID")
+	}
+	if req.GetQuantity() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "Invalid quantity")
+	}
+
+	success, err := s.inventoryStore.Reserve(ctx, req.GetProductId(), req.GetQuantity())
 	if err != nil {
-		return nil, err
+		slog.Error("Failed to reserve product", "product_id", req.GetProductId(), "quantity", req.GetQuantity(), "error", err)
+		return nil, status.Error(codes.Internal, "Failed to reserve product")
 	}
 	if !success {
 		return &pb.ReserveResponse{Success: false, Message: "Not enough stock"}, nil
