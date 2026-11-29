@@ -71,16 +71,13 @@ func (s *Server) ReleaseProduct(ctx context.Context, req *pb.ReleaseRequest) (*p
 	}
 
 	success, err := s.inventoryStore.Release(ctx, req.GetProductId(), req.GetQuantity())
-	if errors.Is(err, sql.ErrNoRows) {
-		slog.Error("Product not found for release", "product_id", req.GetProductId(), "quantity", req.GetQuantity(), "error", err)
-		return nil, status.Error(codes.NotFound, "Product not found")
-	}
 	if err != nil {
 		slog.Error("Failed to release product", "product_id", req.GetProductId(), "quantity", req.GetQuantity(), "error", err)
 		return nil, status.Error(codes.Internal, "Failed to release product")
 	}
 	if !success {
-		return &pb.ReleaseResponse{Success: false, Message: "Failed to release product"}, nil
+		slog.Error("Product not found for release", "product_id", req.GetProductId(), "quantity", req.GetQuantity())
+		return nil, status.Error(codes.NotFound, "Product not found")
 	}
 
 	return &pb.ReleaseResponse{Success: true, Message: "Released"}, nil

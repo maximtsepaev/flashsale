@@ -76,16 +76,20 @@ func (h *Handler) handleCreateOrder(c *gin.Context) {
 		Quantity:  orderRequest.Quantity,
 	}
 
-	err = h.kafkaProducer.PublishOrder(c.Request.Context(), kafkaMsg)
+	kafkaCtx, kafkaCancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer kafkaCancel()
+
+	err = h.kafkaProducer.PublishOrder(kafkaCtx, kafkaMsg)
 	if err != nil {
+		slog.Error("Failed to publish order to Kafka", "user_id", userID, "product_id", orderRequest.ProductID, "quantity", orderRequest.Quantity, "error", err)
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer releaseCancel()
-		_, err := h.inventoryClient.ReleaseProduct(releaseCtx, &pb.ReleaseRequest{
+		_, releaseErr := h.inventoryClient.ReleaseProduct(releaseCtx, &pb.ReleaseRequest{
 			ProductId: orderRequest.ProductID,
 			Quantity:  orderRequest.Quantity,
 		})
-		if err != nil {
-			slog.Error("Failed to release product after Kafka publish failure", "product_id", orderRequest.ProductID, "quantity", orderRequest.Quantity, "error", err)
+		if releaseErr != nil {
+			slog.Error("Failed to release product after Kafka publish failure", "product_id", orderRequest.ProductID, "quantity", orderRequest.Quantity, "error", releaseErr)
 		}
 
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process order"})
