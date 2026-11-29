@@ -1,15 +1,22 @@
 package handler
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/gin-gonic/gin"
 	"github.com/maximtsepaev/flashsale/internal/kafka"
+	"github.com/maximtsepaev/flashsale/internal/middleware"
 	pb "github.com/maximtsepaev/flashsale/internal/pb/inventory"
 )
 
 type OrderRequest struct {
-	ProductID int64 `json:"product_id" binding:"required"`
+	ProductID int64 `json:"product_id" binding:"required,gt=0"`
 	Quantity  int32 `json:"quantity" binding:"required,gt=0"`
 }
 
@@ -20,7 +27,7 @@ func (h *Handler) handleCreateOrder(c *gin.Context) {
 		return
 	}
 
-	userIDVal, exists := c.Get("userID")
+	userIDVal, exists := c.Get(middleware.UserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 		return
@@ -36,17 +43,27 @@ func (h *Handler) handleCreateOrder(c *gin.Context) {
 		Quantity:  orderRequest.Quantity,
 	}
 
-	resp, err := h.inventoryClient.ReserveProduct(c.Request.Context(), req)
+	grpcCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+	defer cancel()
+
+	resp, err := h.inventoryClient.ReserveProduct(grpcCtx, req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Internal infrastructure error",
-			"details": err.Error(),
-		})
+		switch status.Code(err) {
+		case codes.InvalidArgument:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request parameters"})
+		case codes.NotFound:
+			c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		case codes.DeadlineExceeded:
+			c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Request timed out"})
+		default:
+			slog.Error("Failed to reserve product", "product_id", orderRequest.ProductID, "quantity", orderRequest.Quantity, "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal infrastructure error"})
+		}
 		return
 	}
 
-	if !resp.Success {
-		c.JSON(http.StatusBadRequest, gin.H{
+	if !resp.GetSuccess() {
+		c.JSON(http.StatusConflict, gin.H{
 			"error":   "Failed to reserve product",
 			"message": resp.GetMessage(),
 		})
@@ -61,10 +78,17 @@ func (h *Handler) handleCreateOrder(c *gin.Context) {
 
 	err = h.kafkaProducer.PublishOrder(c.Request.Context(), kafkaMsg)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to process order asynchronously",
-			"details": err.Error(),
+		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer releaseCancel()
+		_, err := h.inventoryClient.ReleaseProduct(releaseCtx, &pb.ReleaseRequest{
+			ProductId: orderRequest.ProductID,
+			Quantity:  orderRequest.Quantity,
 		})
+		if err != nil {
+			slog.Error("Failed to release product after Kafka publish failure", "product_id", orderRequest.ProductID, "quantity", orderRequest.Quantity, "error", err)
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process order"})
 		return
 	}
 

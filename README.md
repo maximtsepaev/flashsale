@@ -70,7 +70,7 @@ FlashSale - это высоконагруженная микросервисна
 
 ## Стек технологий
 
-- **Язык разработки**: Go 1.25
+- **Язык разработки**: Go 1.25.5
 - **HTTP фреймворк**: Gin (`github.com/gin-gonic/gin`)
 - **Межсервисное взаимодействие**: gRPC (`google.golang.org/grpc`), Protocol Buffers v3
 - **Брокер сообщений**: Apache Kafka (`github.com/segmentio/kafka-go`) в режиме KRaft
